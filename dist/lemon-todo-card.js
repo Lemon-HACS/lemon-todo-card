@@ -131,8 +131,6 @@ const STYLE = `
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: color-mix(in srgb, var(--accent) 70%, var(--primary-text-color));
   }
-  .chip.overdue { background: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent);
-                  color: color-mix(in srgb, var(--error-color, #db4437) 80%, var(--primary-text-color)); }
   .handle { width: 32px; height: 46px; flex: none; display: grid; place-items: center end;
             color: var(--disabled-text-color, #aaa); cursor: grab; touch-action: none;
             --mdc-icon-size: 20px; }
@@ -154,7 +152,7 @@ const STYLE = `
     border: 0; border-radius: 12px; background: var(--secondary-background-color);
     color: var(--primary-text-color); color-scheme: light dark;
   }
-  .pair { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 10px; }
   .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 0; border: 0; }
   .choices label { position: relative; padding: 9px 16px; border-radius: 99px; cursor: pointer;
                    font-size: 14px; background: var(--secondary-background-color); }
@@ -247,11 +245,14 @@ class LemonTodoCard extends HTMLElement {
 
   connectedCallback() {
     this._resubscribe();
+    this._onVisible = () => document.visibilityState === "visible" && this._refreshCalendar();
+    document.addEventListener("visibilitychange", this._onVisible);
     this._minuteTimer = setInterval(() => this._onMinute(), 60 * 1000);
   }
 
   disconnectedCallback() {
     clearInterval(this._minuteTimer);
+    document.removeEventListener("visibilitychange", this._onVisible);
     this._unsubscribe();
   }
 
@@ -273,6 +274,7 @@ class LemonTodoCard extends HTMLElement {
     this._subscription = subscription;
     try {
       await subscription;
+      this._refreshCalendar();
     } catch (error) {
       if (this._subscription !== subscription) return;
       this._entries = null;
@@ -299,6 +301,14 @@ class LemonTodoCard extends HTMLElement {
         end: addDays(today, days + 1).toISOString(),
       },
     );
+  }
+
+  /** 구글 캘린더 연동은 15분마다만 새 일정을 가져오므로, 화면을 볼 때 바로 가져오게 한다. */
+  _refreshCalendar() {
+    if (!this._isCalendar || !this._stateObject) return;
+    this._hass
+      .callService("homeassistant", "update_entity", { entity_id: this._config.entity }, undefined, false)
+      .catch(() => {});
   }
 
   _unsubscribe() {
@@ -467,18 +477,11 @@ class LemonTodoCard extends HTMLElement {
     const row = element("div", { className: isCompleted ? "row completed" : "row" });
     row.itemId = item.uid;
     if (!this._categories.length || isCompleted) row.append(this._buildCheck(item, isCompleted));
-    const due = item.due && parseMoment(item.due);
-    const isOverdue = due && !isCompleted && (due.isAllDay ? daysFromToday(due.date) < 0 : due.date < new Date());
     row.append(
       element(
         "button",
         { className: "content", onclick: () => this._openEditor(item) },
         element("span", { className: "text", textContent: item.summary }),
-        due &&
-          element("span", {
-            className: isOverdue ? "chip overdue" : "chip",
-            textContent: describeMoment(due),
-          }),
       ),
     );
     return row;
@@ -578,13 +581,9 @@ class LemonTodoCard extends HTMLElement {
 
   _openEditor(item) {
     const { item_name: itemName } = this._config;
-    const due = item?.due && parseMoment(item.due);
-    const summary = this._buildField("내용", "text", item?.summary ?? "", { required: true });
-    const date = this._buildField("날짜", "date", due ? toDateText(due.date) : "", {
-      required: this._isCalendar,
-    });
-    const time = this._buildField("시각", "time", due && !due.isAllDay ? toTimeText(due.date) : "");
-    const showsDue = !this._categories.length || due;
+    const summary = this._buildField("내용", "text", item?.summary ?? "");
+    const date = this._buildField("날짜", "date");
+    const time = this._buildField("시각 (비우면 종일)", "time");
     const choices = this._categories.length ? this._buildCategoryChoices(item) : undefined;
 
     const save = () => {
@@ -595,7 +594,7 @@ class LemonTodoCard extends HTMLElement {
         category: choices?.querySelector(":checked")?.value,
       };
       if (!values.summary) throw new Error("내용을 적어 주세요");
-      if (values.time && !values.date) throw new Error("시각을 정하려면 날짜도 골라 주세요");
+      if (this._isCalendar && !values.date) throw new Error("날짜를 골라 주세요");
       if (this._isCalendar) return this._createEvent(values);
       return this._saveItem(item, values);
     };
@@ -606,15 +605,15 @@ class LemonTodoCard extends HTMLElement {
       body: [
         summary.node,
         choices,
-        showsDue && element("div", { className: "pair" }, date.node, time.node),
+        this._isCalendar && element("div", { className: "pair" }, date.node, time.node),
       ],
       save,
       remove,
     });
   }
 
-  _buildField(label, type, value, properties = {}) {
-    const input = element("input", { type, value, autocomplete: "off", ...properties });
+  _buildField(label, type, value = "") {
+    const input = element("input", { type, value, autocomplete: "off" });
     return { input, node: element("label", { className: "field", textContent: label }, input) };
   }
 
@@ -639,18 +638,11 @@ class LemonTodoCard extends HTMLElement {
     );
   }
 
-  _saveItem(item, { summary, date, time, category }) {
-    const due = time ? { due_datetime: `${date} ${time}:00` } : date ? { due_date: date } : {};
+  _saveItem(item, { summary, category }) {
     const description = category && { description: category };
-    if (!item) return this._callTodo("add_item", { item: summary, ...due, ...description });
-    const clearedDue = item.due && !date && { due_date: null };
-    return this._callTodo("update_item", {
-      item: item.uid,
-      rename: summary,
-      ...due,
-      ...clearedDue,
-      ...description,
-    });
+    return item
+      ? this._callTodo("update_item", { item: item.uid, rename: summary, ...description })
+      : this._callTodo("add_item", { item: summary, ...description });
   }
 
   _createEvent({ summary, date, time }) {

@@ -44,8 +44,8 @@ const lists = {
   "todo.shopping": [
     { uid: "1", summary: "우유", status: "needs_action" },
     { uid: "2", summary: "달걀", status: "needs_action" },
-    { uid: "3", summary: "주방 세제", status: "needs_action", due: day(1) },
-    { uid: "4", summary: "건전지", status: "needs_action", due: day(-1) },
+    { uid: "3", summary: "주방 세제", status: "needs_action" },
+    { uid: "4", summary: "건전지", status: "needs_action" },
     { uid: "5", summary: "식빵", status: "completed" },
   ],
   "todo.memory": [
@@ -82,6 +82,7 @@ const hass = {
   },
   callService: async (domain, service, data, target) => {
     window.calls.push({ service: `${domain}.${service}`, ...data });
+    if (domain === "homeassistant") return;
     const entityId = target.entity_id;
     if (data.item === "실패") throw new Error("시험용 오류입니다");
     if (service === "create_event") {
@@ -92,15 +93,13 @@ const hass = {
     }
     const items = lists[entityId];
     const item = items.find(({ uid }) => uid === data.item);
-    const due = data.due_datetime ? `${data.due_datetime.replace(" ", "T")}+09:00` : data.due_date;
-    if (service === "add_item") items.push({ uid: crypto.randomUUID(), summary: data.item, status: "needs_action", due, description: data.description });
+    if (service === "add_item") items.push({ uid: crypto.randomUUID(), summary: data.item, status: "needs_action", description: data.description });
     if (service === "remove_item") items.splice(items.indexOf(item), 1);
     if (service === "remove_completed_items") lists[entityId] = items.filter(({ status }) => status !== "completed");
     if (service === "update_item") {
       item.summary = data.rename ?? item.summary;
       item.status = data.status ?? item.status;
       item.description = data.description ?? item.description;
-      if (due !== undefined) item.due = due ?? undefined;
     }
     push(entityId);
   },
