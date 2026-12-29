@@ -15,9 +15,9 @@
 
 ## 설치
 
-HACS 우상단 메뉴에서 **Custom repositories** 를 열고 `LemonDouble/lemon-todo-card` 를 Type
+HACS 우상단 메뉴에서 **Custom repositories** 를 열고 `Lemon-HACS/lemon-todo-card` 를 Type
 **Dashboard** 로 추가한 뒤, 목록에서 받습니다.
-([HACS — Custom repositories](https://www.hacs.xyz/docs/faq/custom_repositories/))
+([HACS Custom repositories](https://www.hacs.xyz/docs/faq/custom_repositories/))
 
 ## 설정
 
