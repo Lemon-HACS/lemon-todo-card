@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>lemon-todo-card 시험</title>
+<style>
+  body { margin: 0; padding: 24px; background: #e9edf3; font-family: "Noto Sans CJK KR", sans-serif;
+         --card-background-color: #fff; --primary-text-color: #1c1c1e; --secondary-text-color: #56647a;
+         --secondary-background-color: #f1f5fa; --disabled-text-color: #a9b6c8; --error-color: #db4437; }
+  body.dark { background: #111; color-scheme: dark; --card-background-color: #1c1c1e;
+              --primary-text-color: #e6e6e6; --secondary-text-color: #a0a7b2;
+              --secondary-background-color: #2a2c30; --disabled-text-color: #666; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+</style>
+</head>
+<body>
+<main></main>
+<script type="module">
+if (location.search.includes("dark")) document.body.classList.add("dark");
+
+customElements.define("ha-card", class extends HTMLElement {
+  connectedCallback() {
+    this.style.cssText = "display:block;border-radius:22px;background:var(--card-background-color)";
+  }
+});
+customElements.define("ha-icon", class extends HTMLElement {
+  async connectedCallback() {
+    const name = this.getAttribute("icon").replace("mdi:", "");
+    const response = await fetch(`https://cdn.jsdelivr.net/npm/@mdi/svg@7.4.47/svg/${name}.svg`);
+    this.innerHTML = await response.text();
+    this.style.display = "inline-flex";
+    this.firstElementChild.style.cssText = "width:100%;height:100%;fill:currentColor";
+    this.style.width = this.style.height = "var(--mdc-icon-size, 24px)";
+  }
+});
+
+const day = (offset) => {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
+const lists = {
+  "todo.shopping": [
+    { uid: "1", summary: "우유", status: "needs_action" },
+    { uid: "2", summary: "달걀", status: "needs_action" },
+    { uid: "3", summary: "주방 세제", status: "needs_action", due: day(1) },
+    { uid: "4", summary: "건전지", status: "needs_action", due: day(-1) },
+    { uid: "5", summary: "식빵", status: "completed" },
+  ],
+  "todo.memory": [
+    { uid: "a", summary: "여분 건전지는 신발장 두 번째 칸에 있다", status: "needs_action", description: "물건" },
+    { uid: "b", summary: "분리수거는 매주 목요일에 한다", status: "needs_action", description: "습관" },
+    { uid: "c", summary: "우산은 현관 옷걸이에 걸어 두었다", status: "needs_action", description: "물건" },
+    { uid: "d", summary: "종류가 없는 옛 기억", status: "needs_action" },
+  ],
+};
+let events = [
+  { uid: "e1", summary: "친구가 놀러 온다", start: `${day(1)}T19:00:00+09:00`, end: `${day(1)}T20:00:00+09:00`, location: "우리 집" },
+  { uid: "e2", summary: "바닷가 게스트하우스에서 1박 2일 겨울 휴가", start: day(11), end: day(13), description: "수영복과 수건을 챙긴다" },
+  { uid: "e3", summary: "분리수거", start: day(2), end: day(3), recurrence_id: "r1" },
+];
+const listeners = new Map();
+const push = (entityId) => listeners.get(entityId)?.(
+  entityId.startsWith("calendar.") ? { events } : { items: structuredClone(lists[entityId]) });
+window.calls = [];
+
+const hass = {
+  states: {
+    "todo.shopping": { state: "4", attributes: { friendly_name: "쇼핑 리스트" } },
+    "todo.memory": { state: "4", attributes: { friendly_name: "우리 집 기억" } },
+    "calendar.mine": { state: "off", attributes: { friendly_name: "내 일정" } },
+  },
+  entities: { "calendar.mine": { platform: "google" } },
+  connection: {
+    subscribeMessage: async (listener, message) => {
+      window.calls.push(message);
+      listeners.set(message.entity_id, listener);
+      setTimeout(() => push(message.entity_id));
+      return () => {};
+    },
+  },
+  callService: async (domain, service, data, target) => {
+    window.calls.push({ service: `${domain}.${service}`, ...data });
+    const entityId = target.entity_id;
+    if (data.item === "실패") throw new Error("시험용 오류입니다");
+    if (service === "create_event") {
+      const start = data.start_date ?? `${data.start_date_time.replace(" ", "T")}+09:00`;
+      const end = data.end_date ?? `${data.end_date_time.replace(" ", "T")}+09:00`;
+      events = [...events, { uid: crypto.randomUUID(), summary: data.summary, start, end }];
+      return push(entityId);
+    }
+    const items = lists[entityId];
+    const item = items.find(({ uid }) => uid === data.item);
+    const due = data.due_datetime ? `${data.due_datetime.replace(" ", "T")}+09:00` : data.due_date;
+    if (service === "add_item") items.push({ uid: crypto.randomUUID(), summary: data.item, status: "needs_action", due, description: data.description });
+    if (service === "remove_item") items.splice(items.indexOf(item), 1);
+    if (service === "remove_completed_items") lists[entityId] = items.filter(({ status }) => status !== "completed");
+    if (service === "update_item") {
+      item.summary = data.rename ?? item.summary;
+      item.status = data.status ?? item.status;
+      item.description = data.description ?? item.description;
+      if (due !== undefined) item.due = due ?? undefined;
+    }
+    push(entityId);
+  },
+  callWS: async (message) => {
+    window.calls.push(message);
+    if (message.type === "calendar/event/delete") events = events.filter(({ uid }) => uid !== message.uid);
+    if (message.type === "todo/item/move") {
+      const items = lists[message.entity_id];
+      const [item] = items.splice(items.findIndex(({ uid }) => uid === message.uid), 1);
+      items.splice(items.findIndex(({ uid }) => uid === message.previous_uid) + 1, 0, item);
+    }
+    push(message.entity_id);
+  },
+};
+
+await import(`./dist/lemon-todo-card.js?${Date.now()}`);
+for (const config of [
+  { entity: "calendar.mine" },
+  { entity: "todo.memory", categories: ["물건", "습관", "취향"] },
+  { entity: "todo.shopping", item_name: "살 것", icon: "mdi:cart-outline" },
+]) {
+  const card = document.createElement("lemon-todo-card");
+  card.setConfig(config);
+  card.hass = hass;
+  document.querySelector("main").append(card);
+}
+</script>
+</body>
+</html>
